@@ -60,6 +60,16 @@ def package(url: str, body: bytes, *, sha1: str = "", drm_free: bool = False) ->
     }
 
 
+def pkg_bytes(content: bytes) -> bytes:
+    """Package-like bytes: content + SHA-1(content) (20 bytes) + 12 zero bytes.
+
+    Sony's sha1sum is the SHA-1 of ``content`` only — the trailer holds
+    that same SHA-1 plus 12 zero bytes, so the whole-file hash never
+    matches Sony's listing.
+    """
+    return content + bytes.fromhex(hashlib.sha1(content).hexdigest()) + b"\x00" * 12
+
+
 def write_sfo(path: Path, *, title: str, title_id: str) -> None:
     """Write a canonical PS3 PARAM.SFO with standard TITLE/TITLE_ID keys."""
     base = 0x80
@@ -84,9 +94,10 @@ def write_sfo(path: Path, *, title: str, title_id: str) -> None:
 
 
 def test_truncated_response_is_never_promoted_when_sony_hash_exists(tmp_path, monkeypatch):
-    full = b"P" * 8192
+    content = b"P" * 8192
+    full = pkg_bytes(content)
     short = full[:4096]
-    expected_sha1 = hashlib.sha1(full).hexdigest()
+    expected_sha1 = hashlib.sha1(content).hexdigest()
     pkg = package("https://cdn.example/update.pkg", full, sha1=expected_sha1)
     response = FakeResponse(short, declared_size=len(full))
     monkeypatch.setattr(core.requests, "get", lambda *a, **k: response)
@@ -102,7 +113,8 @@ def test_truncated_response_is_never_promoted_when_sony_hash_exists(tmp_path, mo
 
 
 def test_complete_body_with_wrong_sony_hash_is_handed_off_with_warning(tmp_path, monkeypatch):
-    body = b"complete response, but Sony's listed hash is stale"
+    content = b"complete response, but Sony's listed hash is stale"
+    body = pkg_bytes(content)
     pkg = package(
         "https://cdn.example/update.pkg", body,
         sha1=hashlib.sha1(b"different complete package").hexdigest(),
@@ -116,14 +128,16 @@ def test_complete_body_with_wrong_sony_hash_is_handed_off_with_warning(tmp_path,
 
     final = tmp_path / "update.pkg"
     assert ok, "a complete PKG must remain installable for RPCS3's signature review"
-    assert "SHA-1 differs" in message
-    assert "RPCS3 must validate" in message, "the GUI must not call this hash-verified"
+    assert "WARNING:" in message
+    assert "checksum does not match" in message
+    assert "may be damaged" in message, "the GUI must not call this hash-verified"
     assert path == str(final)
     assert final.read_bytes() == body, "the complete evidence file should become the handoff PKG"
 
 
 def test_existing_file_with_wrong_sony_hash_is_reused_only_with_warning(tmp_path, monkeypatch):
-    body = b"wrong bytes already on disk"
+    content = b"wrong bytes already on disk"
+    body = pkg_bytes(content)
     final = tmp_path / "update.pkg"
     final.write_bytes(body)
     pkg = package(
@@ -141,8 +155,9 @@ def test_existing_file_with_wrong_sony_hash_is_reused_only_with_warning(tmp_path
     assert path == str(final)
     assert final.read_bytes() == body
     assert "already present" in message
-    assert "SHA-1 differs" in message
-    assert "RPCS3 must validate" in message
+    assert "WARNING:" in message
+    assert "checksum does not match" in message
+    assert "may be damaged" in message
 
 
 def test_fetch_updates_dedupes_by_url_without_dropping_same_version_packages(monkeypatch):
@@ -186,9 +201,10 @@ def test_psn_server_error_is_not_reported_as_no_updates(monkeypatch):
 
 
 def test_batch_download_honors_the_planned_drm_free_filename(tmp_path, monkeypatch):
-    body = b"drm-free package bytes"
+    content = b"drm-free package bytes"
+    body = pkg_bytes(content)
     url = "https://cdn.example/UP9000-BCUS98148_0-UPDATE.pkg"
-    pkg = package(url, body, sha1=hashlib.sha1(body).hexdigest(), drm_free=True)
+    pkg = package(url, body, sha1=hashlib.sha1(content).hexdigest(), drm_free=True)
     planned = core.plan_downloads("God of War III", "BCUS98148", [pkg], tmp_path)[0][1]
     assert planned.name.startswith("DRM-Free ")
     monkeypatch.setattr(
@@ -395,7 +411,7 @@ def test_hash_mismatch_handoff_prompt_requires_rpcs3_validation(tmp_path, monkey
     )
     result = [(
         str(pkg), True,
-        "complete download — WARNING: SHA-1 differs from Sony's listing; RPCS3 must validate its signature",
+        "complete download — WARNING: checksum does not match Sony's listing; the file may be damaged — delete it and download again",
     )]
 
     gui_app.PS3RPCS3GameUpdaterApp._offer_rpcs3_install(
@@ -404,8 +420,8 @@ def test_hash_mismatch_handoff_prompt_requires_rpcs3_validation(tmp_path, monkey
 
     assert installs == [[str(pkg)]]
     assert len(prompts) == 1
-    assert "SHA-1 differs" in prompts[0]
-    assert "RPCS3 must validate" in prompts[0]
+    assert "checksum does not match" in prompts[0]
+    assert "may be damaged" in prompts[0]
 
 
 def test_rpcs3_handoff_queue_excludes_old_pkgs_and_preserves_order(tmp_path, monkeypatch):
@@ -484,12 +500,13 @@ def test_rpcs3_prompt_explains_precompile_causes_a_game_boot(tmp_path, monkeypat
 
 
 def test_skipped_existing_valid_package_reports_completed_progress(tmp_path, monkeypatch):
-    body = b"already downloaded package"
+    content = b"already downloaded package"
+    body = pkg_bytes(content)
     final = tmp_path / "update.pkg"
     final.write_bytes(body)
     pkg = package(
         "https://cdn.example/update.pkg", body,
-        sha1=hashlib.sha1(body).hexdigest(),
+        sha1=hashlib.sha1(content).hexdigest(),
     )
     progress = []
     monkeypatch.setattr(
@@ -843,3 +860,109 @@ def test_start_download_uses_pending_pkgs_not_raw_pkgs(tmp_path, monkeypatch):
     assert [p["version"] for p, _ in planned] == ["01.11"], (
         "start_download must queue the pending list, not the raw Sony audit list"
     )
+
+
+# --- v2.0.5: SHA-1 is the body hash (last 32 bytes are the trailer) ---
+
+def test_sha1_of_pkg_body_ignores_last_32_bytes(tmp_path):
+    content = b"package body bytes"
+    good = tmp_path / "good.pkg"
+    good.write_bytes(pkg_bytes(content))
+    assert core.sha1_of_pkg_body(good) == hashlib.sha1(content).hexdigest()
+    assert downloader.sha1_of_pkg_body(good) == hashlib.sha1(content).hexdigest()
+    # Files of 32 bytes or less hash as the empty body, without crashing.
+    for size in (0, 10, 32):
+        tiny = tmp_path / f"tiny-{size}.pkg"
+        tiny.write_bytes(b"x" * size)
+        assert core.sha1_of_pkg_body(tiny) == hashlib.sha1(b"").hexdigest()
+
+
+def test_good_fresh_download_is_verified_without_warning(tmp_path, monkeypatch):
+    content = b"good fresh package body"
+    body = pkg_bytes(content)
+    pkg = package("https://cdn.example/update.pkg", body,
+                  sha1=hashlib.sha1(content).hexdigest())
+    monkeypatch.setattr(core.requests, "get",
+                        lambda *a, **k: FakeResponse(body, declared_size=len(body)))
+    path, ok, message = core.download_pkg(pkg, tmp_path)
+    assert ok, message
+    assert "WARNING:" not in message
+    assert message == "ok — size and SHA-1 verified"
+    assert Path(path).read_bytes() == body
+
+
+def test_good_existing_file_is_verified_without_warning(tmp_path, monkeypatch):
+    content = b"good existing package body"
+    body = pkg_bytes(content)
+    final = tmp_path / "update.pkg"
+    final.write_bytes(body)
+    pkg = package("https://cdn.example/update.pkg", body,
+                  sha1=hashlib.sha1(content).hexdigest())
+    monkeypatch.setattr(core.requests, "get",
+                        lambda *a, **k: pytest.fail("a valid existing file should be reused"))
+    path, ok, message = core.download_pkg(pkg, tmp_path)
+    assert ok, message
+    assert "WARNING:" not in message
+    assert message == "already present — size and SHA-1 verified"
+    assert path == str(final)
+
+
+def test_one_changed_byte_same_size_warns_fresh(tmp_path, monkeypatch):
+    content = b"one byte changed package body"
+    body = pkg_bytes(content)
+    changed = bytes([body[0] ^ 0xFF]) + body[1:]
+    assert len(changed) == len(body)
+    pkg = package("https://cdn.example/update.pkg", changed,
+                  sha1=hashlib.sha1(content).hexdigest())
+    monkeypatch.setattr(core.requests, "get",
+                        lambda *a, **k: FakeResponse(changed, declared_size=len(changed)))
+    path, ok, message = core.download_pkg(pkg, tmp_path)
+    assert ok, message
+    assert "WARNING:" in message
+    assert "checksum does not match" in message
+    assert Path(path).read_bytes() == changed
+
+
+def test_one_changed_byte_same_size_warns_existing(tmp_path, monkeypatch):
+    content = b"one byte changed existing body"
+    body = pkg_bytes(content)
+    changed = bytes([body[0] ^ 0xFF]) + body[1:]
+    final = tmp_path / "update.pkg"
+    final.write_bytes(changed)
+    pkg = package("https://cdn.example/update.pkg", changed,
+                  sha1=hashlib.sha1(content).hexdigest())
+    monkeypatch.setattr(core.requests, "get",
+                        lambda *a, **k: pytest.fail("an existing file should be reused"))
+    path, ok, message = core.download_pkg(pkg, tmp_path)
+    assert ok, message
+    assert "WARNING:" in message
+    assert "checksum does not match" in message
+    assert path == str(final)
+
+
+def test_whole_file_hash_is_not_accepted_as_match(tmp_path, monkeypatch):
+    body = b"whole file hash test body, long enough to matter"
+    assert len(body) > 32
+    pkg = package("https://cdn.example/update.pkg", body,
+                  sha1=hashlib.sha1(body).hexdigest())
+    monkeypatch.setattr(core.requests, "get",
+                        lambda *a, **k: FakeResponse(body, declared_size=len(body)))
+    path, ok, message = core.download_pkg(pkg, tmp_path)
+    assert ok, message
+    assert "WARNING:" in message, "hashing the whole file must not match Sony"
+    assert Path(path).read_bytes() == body
+
+
+def test_ten_byte_file_does_not_crash(tmp_path, monkeypatch):
+    body = b"0123456789"
+    assert len(body) == 10
+    pkg = package("https://cdn.example/update.pkg", body,
+                  sha1=hashlib.sha1(b"").hexdigest())
+    monkeypatch.setattr(core.requests, "get",
+                        lambda *a, **k: FakeResponse(body, declared_size=len(body)))
+    path, ok, message = core.download_pkg(pkg, tmp_path)
+    assert ok, message
+    assert Path(path).read_bytes() == body
+    tiny = tmp_path / "tiny.pkg"
+    tiny.write_bytes(body)
+    assert core.sha1_of_pkg_body(tiny) == hashlib.sha1(b"").hexdigest()

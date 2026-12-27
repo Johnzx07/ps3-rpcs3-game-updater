@@ -67,7 +67,7 @@ def _log_uncaught(exc: BaseException, where: str):
 
 
 APP_TITLE = "PS3 RPCS3 Game Updater"
-APP_VERSION = "2.0.4"
+APP_VERSION = "2.0.5"
 # These assets are bundled alongside the executable by ps3-rpcs3-game-updater.spec.
 # In a PyInstaller ONE-FILE build the data files live in the runtime extraction
 # folder (sys._MEIPASS), NOT next to the exe or this module - resolving from

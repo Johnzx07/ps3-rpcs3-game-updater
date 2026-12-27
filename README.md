@@ -8,9 +8,13 @@ It does not need a PlayStation account, modify game content, or bypass DRM. Use 
 
 ## Download
 
-Download **`ps3-rpcs3-game-updater.exe`** from the [v2.0.4 release](https://github.com/Johnzx07/ps3-rpcs3-game-updater/releases/tag/v2.0.4), then double-click it. The build is self-contained; Windows may show a SmartScreen notice because this is an unsigned community application.
+Download **`ps3-rpcs3-game-updater.exe`** from the [v2.0.5 release](https://github.com/Johnzx07/ps3-rpcs3-game-updater/releases/tag/v2.0.5), then double-click it. The build is self-contained; Windows may show a SmartScreen notice because this is an unsigned community application.
 
-The release also includes `SHA256SUMS.txt`. The v2.0.4 executable SHA-256 is `079bab5f451f424282eda52b8850c84ef774faa223a912dbc8caa7b638d9346c`.
+The release also includes `SHA256SUMS.txt`. The v2.0.5 executable SHA-256 is `c085b00e7248be61148edb1583206833649e8a365efe57dc87b3ab744c8cd1eb`.
+
+## What is new in v2.0.5
+
+- **SHA-1 trailer fix:** the check now hashes the package body without its last 32 bytes (the trailer holds the same SHA-1 plus 12 zero bytes), so a perfect file verifies with no warning. A mismatch now means the file may be damaged — delete it and download again. The v2.0.4 "stale Sony hash" explanation was wrong.
 
 ## What is new in v2.0.4
 
@@ -35,7 +39,7 @@ The release also includes `SHA256SUMS.txt`. The v2.0.4 executable SHA-256 is `07
 1. **Choose RPCS3.** Open **Settings** and select the folder containing `rpcs3.exe`. The app scans `config\games.yml` and `dev_hdd0\game` to build your library.
 2. **Find a game.** Use **Search library** for a local title or serial, or enter an exact serial such as `BLUS30675` under **Title ID** and choose **Check updates**.
 3. **Review the sidebar.** Click a card or **Details**. The sidebar shows the game, every available update, package sizes, and download activity.
-4. **Download in order.** Choose **Update** on a game or **Update all available**. The app checks the received byte count against both HTTP `Content-Length` and Sony’s declared package size. It then compares Sony’s SHA-1 when one is supplied. A short response is deleted and fails the batch. A complete response with a different hash is preserved and handed off with a **⚠ warning**, because Sony sometimes publishes a stale hash for a re-issued PKG; the updater never calls that file SHA-1-verified.
+4. **Download in order.** Choose **Update** on a game or **Update all available**. The app checks the received byte count against both HTTP `Content-Length` and Sony’s declared package size. It then compares Sony’s SHA-1 when one is supplied. A short response is deleted and fails the batch. A complete response whose body hash differs is preserved and handed off with a **⚠ warning** meaning the file may be damaged — delete it and download again; the updater never calls that file SHA-1-verified. Sony's `sha1sum` is the SHA-1 of the package without its last 32 bytes, so the whole-file hash never matches.
 5. **Open the files or install.** Use **Open download folder** to inspect the PKGs. After **every** package in the batch completes, choose **Yes** to open RPCS3’s installer. The app creates `RPCS3 Install Queues\<serial> <timestamp>` containing only this batch’s PKGs, numbered `0001_`, `0002_`, etc., and passes that queue to RPCS3. It does not pass the raw download folder, which could reintroduce older packages.
 6. **Let RPCS3 finish the install.** If RPCS3 is already open, the updater waits for it to close and then starts one installer instance. In RPCS3’s **PKG Installation** dialog, review the ordered list and click **Install**. Then choose whether to enable **Precompile caches**. If it stays checked (RPCS3’s default), RPCS3 will boot the updated game after installation to build its PPU/SPU/LLVM caches—so expect a gameplay launch, not just a quiet installer exit. Uncheck it when you want only the update installed; the game will compile those caches on its next normal launch instead.
 
@@ -100,7 +104,7 @@ The executable is written to `dist\ps3-rpcs3-game-updater.exe`. See [BUILD_EXE.m
 
 ## Security and update sources
 
-The app uses Sony’s public PS3 update metadata and package endpoints. It validates the **download’s completeness first**, then compares the resulting file’s SHA-1 with Sony’s listing when available. A matching hash is reported as verified. A mismatch is reported as `WARNING: RPCS3 must validate the signature`; the complete PKG is still handed off because RPCS3 can validate its own PKG signature and Sony’s XML hash may be stale. A truncated PKG is never promoted to that handoff state. Sony’s legacy endpoint certificate behavior is documented in [SECURITY.md](SECURITY.md).
+The app uses Sony’s public PS3 update metadata and package endpoints. It validates the **download’s completeness first**, then compares the resulting file’s SHA-1 (without its last 32 bytes) with Sony’s listing when available. A matching hash is reported as verified. A mismatch is reported as `WARNING: checksum does not match Sony's listing`; the complete PKG is still handed off, but the file may be damaged, so delete it and download again. A truncated PKG is never promoted to that handoff state. Sony’s legacy endpoint certificate behavior is documented in [SECURITY.md](SECURITY.md).
 
 ## Test the delivered source
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## [v2.0.5] - 2026-12-27 — SHA-1 trailer fix
+
+### Fixed
+
+1. **SHA-1 trailer (new):** `sha1_of_pkg_body` (`ps3_rpcs3_game_updater.py`) hashes the package body without its last 32 bytes (20-byte SHA-1 + 12 zero bytes), so Sony's `sha1sum` matches a perfect file. `download_pkg` uses it for both the already-present and fresh-download checks; a mismatch now warns `checksum does not match Sony's listing — the file may be damaged, delete it and download again` instead of the v2.0.4 "stale Sony hash" message. `updater/downloader.py` exports `sha1_of_pkg_body`. Tests: `test_sha1_of_pkg_body_ignores_last_32_bytes`, `test_good_fresh_download_is_verified_without_warning`, `test_good_existing_file_is_verified_without_warning`, `test_one_changed_byte_same_size_warns_fresh`, `test_one_changed_byte_same_size_warns_existing`, `test_whole_file_hash_is_not_accepted_as_match`, `test_ten_byte_file_does_not_crash` (all fail on the old whole-file hash). Real packages verified against `fetch_updates`: BLUS30118, BLUS30377, BLUS31206 — 3/3.
+2. **Version bump:** app self-identifies as **v2.0.5** (header, `__version__`, Windows version resource 2.0.5.0).
+
+### Shipped EXE
+
+- `dist/ps3-rpcs3-game-updater.exe` — **39638096 bytes**, SHA-256 **`c085b00e7248be61148edb1583206833649e8a365efe57dc87b3ab744c8cd1eb`**. Previous build preserved as `ps3-rpcs3-game-updater-v2.0.4-backup-2026-12-27.exe`. `SHA256SUMS.txt` updated to match.
+- Real-library relaunch: **47 games • 7 need updates**. Header shows `v2.0.5`.
+- Tests: **37 passed** (pytest); legacy `test_bugs.py` 13/13, `test_v203.py` 7/7.
+
 ## [v2.0.4] - 2026-12-27 — engine-fix + identity-fix EXE, isolated acceptance completed
 
 ### Fixed — all v2.0.4 fixes

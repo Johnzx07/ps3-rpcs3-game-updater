@@ -2,9 +2,10 @@
 
 download_pkg() semantics (preserved exactly):
   * skips re-download when a file of the right size already exists
-  * SHA-1 checked against Sony's metadata; on mismatch the file is KEPT with a
-    warning message (Sony has stale hashes for some re-issued packages and
-    RPCS3 verifies PKG signatures itself at install time)
+  * SHA-1 of the package body (without its last 32 bytes) checked
+    against Sony's metadata; on mismatch the file is KEPT with a
+    warning message (checksum does not match Sony's listing, the file
+    may be damaged; RPCS3 verifies PKG signatures itself at install time)
   * partial files are deleted on network failure or user stop
 
 plan_downloads() builds '<base>/PlayStation 3/[ID] Name' folders like PySN.
@@ -24,6 +25,7 @@ except ImportError:  # pragma: no cover - path fallback for unusual launch dirs
 
 
 sha1_of_file = _orig.sha1_of_file
+sha1_of_pkg_body = _orig.sha1_of_pkg_body
 download_pkg = _orig.download_pkg
 plan_downloads = _orig.plan_downloads
 

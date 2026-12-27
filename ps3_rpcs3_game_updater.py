@@ -445,6 +445,26 @@ def sha1_of_file(path: Path, chunk: int = 1 << 20):
             h.update(b)
     return h.hexdigest()
 
+def sha1_of_pkg_body(path: Path, chunk: int = 1 << 20):
+    """SHA-1 of a PS3 package without its last 32 bytes.
+
+    Sony's ``sha1sum`` is the SHA-1 of the package body only: the last
+    32 bytes hold that same SHA-1 (20 bytes) followed by 12 zero bytes,
+    so hashing the whole file can never match Sony's listing. A file of
+    32 bytes or less hashes as the empty body (no crash).
+    """
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        remaining = max(0, f.seek(0, 2) - 32)
+        f.seek(0)
+        while remaining > 0:
+            b = f.read(min(chunk, remaining))
+            if not b:
+                break
+            h.update(b)
+            remaining -= len(b)
+    return h.hexdigest()
+
 
 def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None, dest_name=""):
     """Download one pkg to dest_dir/<dest_name or URL basename>.
@@ -454,11 +474,14 @@ def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None, d
 
     `ok=True` means the final PKG is complete and safe to hand to RPCS3 for
     review; it does NOT mean Sony's SHA-1 matched. A short response is always
-    `ok=False` and its `.part` file is deleted. If Sony supplied a SHA-1 and the
-    complete file differs, the file is still `ok=True` for handoff, but the
-    message contains `WARNING:` and says RPCS3 must validate its signature.
-    This distinction is required because some real Sony re-issued PKGs have
-    stale metadata hashes; rejecting every mismatch makes the updater useless.
+    `ok=False` and its `.part` file is deleted. If Sony supplied a SHA-1 and
+    the package body differs, the file is still `ok=True` for handoff, but
+    the message contains `WARNING:` and says the file may be damaged.
+    The comparison uses the SHA-1 of the package body (without its last
+    32 bytes, which hold that same SHA-1 plus 12 zero bytes); hashing
+    the whole file never matches Sony's listing. Rejecting every
+    mismatch would make the updater useless, so a mismatch is kept
+    for RPCS3 to validate.
     """
     fname = Path(dest_name).name if dest_name else (
         os.path.basename(pkg["url"].split("?")[0]) or f"{pkg['version']}.pkg"
@@ -472,14 +495,14 @@ def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None, d
     if expected_size > 0 and final.exists() and final.stat().st_size == expected_size:
         # Reuse the complete file, but preserve the verification distinction:
         # a same-size file with a different hash is NOT a verified PKG.
-        digest = sha1_of_file(final) if expected_sha1 else ""
+        digest = sha1_of_pkg_body(final) if expected_sha1 else ""
         if progress_cb:
             progress_cb(expected_size, expected_size)
         if expected_sha1 and digest != expected_sha1:
             return str(final), True, (
-                f"already present — WARNING: SHA-1 differs from Sony's listing: "
-                f"{digest[:8]}… vs {expected_sha1[:8]}…; size matches, but "
-                "RPCS3 must validate the signature"
+                f"already present — WARNING: checksum does not match Sony's "
+                f"listing ({digest[:8]}… vs {expected_sha1[:8]}…); "
+                "the file may be damaged — delete it and download again"
             )
         if expected_sha1:
             return str(final), True, "already present — size and SHA-1 verified"
@@ -513,27 +536,28 @@ def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None, d
                         progress_cb(done, total)
                         last_report = now
 
-        # Check the actual byte count BEFORE interpreting a SHA-1 mismatch as
-        # stale Sony metadata. Otherwise a cleanly truncated response is
+        # Check the actual byte count BEFORE interpreting a SHA-1 mismatch
+        # as damage. Otherwise a cleanly truncated response is
         # renamed to the final .pkg and reported as a successful update.
         if (expected_size and done != expected_size) or (total and done != total):
             tmp.unlink(missing_ok=True)
             required_size = expected_size or total
             return str(final), False, f"incomplete download ({done}/{required_size} bytes)"
 
-        digest = sha1_of_file(tmp)
+        digest = sha1_of_pkg_body(tmp)
         # The byte-count check above has already proved that this is the whole
-        # response. A hash mismatch therefore means "Sony metadata is stale or
-        # the file is corrupt", not "the download was truncated". Keep the
-        # complete PKG for RPCS3's signature gate, but never hide that caveat.
+        # response. A hash mismatch (of the body, without its last 32
+        # bytes) therefore means "the file may be damaged", not "the
+        # download was truncated". Keep the complete PKG for RPCS3's
+        # signature gate, but never hide that caveat.
         os.replace(tmp, final)
         if progress_cb:
             progress_cb(done, total or done)
         if expected_sha1 and digest != expected_sha1:
             return str(final), True, (
-                f"complete download — WARNING: SHA-1 differs from Sony's listing: "
-                f"{digest[:8]}… vs {expected_sha1[:8]}…; "
-                "RPCS3 must validate the signature"
+                f"complete download — WARNING: checksum does not match Sony's "
+                f"listing ({digest[:8]}… vs {expected_sha1[:8]}…); "
+                "the file may be damaged — delete it and download again"
             )
         if expected_sha1:
             return str(final), True, "ok — size and SHA-1 verified"
