@@ -56,12 +56,10 @@ def download_batch(
                     pass
 
         path, ok, msg = download_pkg(
-            pkg, dest_path.parent, progress_cb=_cb, stop_event=stop_event
+            pkg, dest_path.parent, progress_cb=_cb, stop_event=stop_event,
+            dest_name=dest_path.name,
         )
-        # download_pkg names the saved file from the URL basename, which
-        # differs from the planned destination for DRM-free entries
-        # ("DRM-Free <file>"). Report the ACTUAL path: the GUI filters the
-        # completed list with is_file() before offering the RPCS3 install,
-        # so the nonexistent planned name silently killed that offer.
+        # The planned name (including the DRM-Free prefix) is now honored by
+        # download_pkg. Report the path it actually returned to the GUI.
         results.append((path or str(dest_path), ok, msg))
     return results

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import queue as _queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -66,7 +67,7 @@ def _log_uncaught(exc: BaseException, where: str):
 
 
 APP_TITLE = "PS3 RPCS3 Game Updater"
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.0.4"
 # These assets are bundled alongside the executable by ps3-rpcs3-game-updater.spec.
 # In a PyInstaller ONE-FILE build the data files live in the runtime extraction
 # folder (sys._MEIPASS), NOT next to the exe or this module - resolving from
@@ -119,6 +120,36 @@ TILE_H = 276
 
 def _font(size: int, weight: str = "normal"):
     return (FONT, size, weight)
+
+
+def _version_parts(value):
+    """Return comparable numeric parts, or None when a version is not numeric."""
+    if not value:
+        return None
+    parts = str(value).strip().split(".")
+    if not parts or any(not part.isdigit() for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def _pending_updates(game, updates):
+    """Keep only packages newer than the known installed update.
+
+    Unknown installed or candidate versions stay actionable: hiding an update
+    because its version could not be parsed would silently remove a valid download.
+    """
+    installed = _version_parts(getattr(game, "version", None))
+    if installed is None:
+        return list(updates or [])
+    pending = []
+    for update in updates or []:
+        candidate = _version_parts(getattr(update, "version", None))
+        if candidate is None or candidate > installed:
+            pending.append(update)
+    return pending
 
 
 # ------------------------------------------------------------------ tiles ---
@@ -555,6 +586,13 @@ class PS3RPCS3GameUpdaterApp:
             return "updated"
         return "checking"
 
+    def _update_count_label(self):
+        total = len(self.engine.library)
+        need = sum(1 for g in self.engine.library if self._game_status(g) == "update")
+        self.count_label.configure(
+            text=f"{total} games · {need} need updates" if total else ""
+        )
+
     def _matches(self, game):
         q = self.query.strip().lower()
         if q:
@@ -637,9 +675,7 @@ class PS3RPCS3GameUpdaterApp:
             tile.refresh()
             tile.grid(row=i // cols, column=i % cols, padx=10, pady=10, sticky="n")
 
-        need = sum(1 for g in games if self._game_status(g) == "update")
-        total = len(self.engine.library)
-        self.count_label.configure(text=f"{total} games · {need} need updates" if total else "")
+        self._update_count_label()
         self._toggle_empty_state(not games)
 
     def _repack_tiles(self):
@@ -773,20 +809,42 @@ class PS3RPCS3GameUpdaterApp:
         except Exception:  # noqa: BLE001
             self._log("Could not open the download folder.")
 
-    def _offer_rpcs3_install(self, serial: str, completed_paths):
-        """Ask once, after a successful download, before opening RPCS3's installer."""
-        paths = [str(Path(path)) for path in completed_paths if Path(path).is_file()]
-        if not paths:
+    def _offer_rpcs3_install(self, serial: str, completed_paths, results=None):
+        """Offer RPCS3 only for a complete batch, preserving hash warnings."""
+        if not completed_paths:
             return
+        missing = [str(path) for path in completed_paths if not Path(path).is_file()]
+        if missing:
+            messagebox.showwarning(
+                APP_TITLE,
+                "RPCS3 was not opened because the package set is incomplete.\n\n"
+                "Missing or unverified package(s):\n" + "\n".join(missing),
+                parent=self.root,
+            )
+            return
+        paths = [str(Path(path)) for path in completed_paths]
         folder = self._download_folder_for(serial, paths)
-        if messagebox.askyesno(
-            APP_TITLE,
-            "Download complete.\n\n"
+        warning_details = [
+            str(msg) for _path, ok, msg in (results or []) if ok and "WARNING:" in str(msg)
+        ]
+        prompt = (
+            "Download complete — RPCS3 package review is next.\n\n"
             f"Open RPCS3 and install the package(s) for {serial} now?\n\n"
-            f"RPCS3 will receive this folder:\n{folder}\n\n"
-            "You will be able to review the package list in RPCS3 before installation.",
-            parent=self.root,
-        ):
+            f"Download folder to inspect:\n{folder}\n\n"
+            f"RPCS3 will receive a separate queue containing only these {len(paths)} PKG(s), "
+            "in download order. Older PKGs in the download folder are excluded.\n\n"
+            "In RPCS3, review the list and click Install to commit them. Its Precompile caches "
+            "checkbox is checked by default: leave it checked if you want RPCS3 to boot the "
+            "updated game afterward and build its caches; uncheck it for an install-only handoff."
+        )
+        if warning_details:
+            prompt += (
+                "\n\n" + "\n".join(warning_details)
+                + "\nThe byte counts are complete, but these files are not all SHA-1-verified. "
+                "RPCS3 must validate their signatures before installation."
+            )
+        prompt += "\n\nYou will be able to review the package list in RPCS3 before installation."
+        if messagebox.askyesno(APP_TITLE, prompt, parent=self.root):
             self._install_in_rpcs3(serial, paths)
 
     @staticmethod
@@ -853,13 +911,50 @@ class PS3RPCS3GameUpdaterApp:
             return
         self._launch_rpcs3_package_installer(serial, completed_paths, rpcs3_exe)
 
+    def _prepare_rpcs3_handoff(self, serial: str, completed_paths):
+        """Build an ordered, isolated PKG queue for RPCS3's folder installer.
+
+        RPCS3 recursively installs every PKG in the directory passed to
+        --installpkg. Passing the ordinary download directory would therefore
+        include older/stale PKGs too. This queue contains links to exactly the
+        completed batch, prefixed so its review order is deterministic.
+        """
+        sources = [Path(path) for path in completed_paths]
+        if not sources:
+            raise ValueError("RPCS3 handoff requires at least one completed PKG")
+        for source in sources:
+            if not source.is_file():
+                raise FileNotFoundError(f"Downloaded PKG is missing: {source}")
+            if source.suffix.lower() != ".pkg":
+                raise ValueError(f"RPCS3 handoff contains a non-PKG file: {source}")
+
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        queue_dir = (
+            Path(self.engine.downloads_dir)
+            / "RPCS3 Install Queues"
+            / f"[{serial}] {stamp}"
+        )
+        queue_dir.mkdir(parents=True, exist_ok=False)
+        for index, source in enumerate(sources, 1):
+            target = queue_dir / f"{index:04d}_{source.name}"
+            try:
+                os.link(source, target)
+            except OSError:
+                # FAT/exFAT and some network shares do not support hard links.
+                shutil.copy2(source, target)
+        return queue_dir
+
     def _launch_rpcs3_package_installer(self, serial: str, completed_paths, rpcs3_exe: Path):
-        """Start one RPCS3 instance after its single-instance lock is available."""
-        folder = self._download_folder_for(serial, completed_paths)
+        """Start RPCS3 with exactly this batch, in this install order."""
+        folder = self._prepare_rpcs3_handoff(serial, completed_paths)
         try:
-            # RPCS3's --installpkg argument accepts a package directory and
-            # opens its native installer, where the user can review the ordered
-            # package set before committing the install.
+            # RPCS3 accepts a directory here and recursively collects its PKGs.
+            # `folder` is the curated queue built above, not the raw download
+            # directory: the review list therefore contains exactly this batch.
+            # Its Precompile caches checkbox is still RPCS3's choice. If left
+            # checked, RPCS3 deliberately boots the updated game afterward to
+            # build caches; the confirmation tells the user to uncheck it for an
+            # install-only handoff.
             # A packaged updater is extracted into a temporary _MEI... folder.
             # Do not let RPCS3 inherit that directory: Windows can otherwise
             # resolve its Visual C++ runtime DLL from the updater's temporary
@@ -904,7 +999,7 @@ class PS3RPCS3GameUpdaterApp:
                 "RPCS3 may finish its game-library scan before showing the install flow."
             )
             self._log(f"Opened RPCS3 package installer for {serial}: {folder}")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             messagebox.showerror(APP_TITLE, f"Could not start RPCS3:\n\n{exc}", parent=self.root)
 
     # ------------------------------------------------------------- downloads
@@ -935,7 +1030,7 @@ class PS3RPCS3GameUpdaterApp:
             return
         updates = self.engine.updates.get(serial)
         if not updates:
-            messagebox.showinfo(APP_TITLE, "No published updates found for this game.")
+            messagebox.showinfo(APP_TITLE, "No update is currently needed for this game.")
             return
         self._dl_queue.append(serial)
         self._pump_downloads()
@@ -1123,12 +1218,19 @@ class PS3RPCS3GameUpdaterApp:
     def _on_updates_found(self, data):
         serial = data["serial"]
         self.lookup_state[serial] = "ok"
+        # The engine already classified the raw Sony packages into the pending
+        # list (see _classify_pkgs). The GUI must NOT re-filter it here, or an
+        # identity-conflict game kept for safety would be filtered a second time.
+        warning = data.get("warning")
+        if warning:
+            self._log(f"[{serial}] {warning}")
         img = self.engine.art.get(serial)
         t = self.tiles.get(serial)
         if t is not None and img is not None and t._photo is None:
             t.set_image(img)
             self._photos[serial] = t._photo
         self._refresh_tile(serial)
+        self._update_count_label()
 
     def _on_lookup_error(self, data):
         serial = data["serial"]
@@ -1136,6 +1238,7 @@ class PS3RPCS3GameUpdaterApp:
         self.lookup_errors[serial] = data["error"]
         self._log(f"[{serial}] lookup failed: {data['error']}")
         self._refresh_tile(serial)
+        self._update_count_label()
 
     def _on_scan_done(self, _data):
         self.scan_progress.stop()
@@ -1143,6 +1246,7 @@ class PS3RPCS3GameUpdaterApp:
         need = sum(1 for s in self.engine.updates if self.engine.updates[s])
         total = len(self.engine.library)
         self._set_status(f"Done — {need} of {total} game(s) have updates available.")
+        self._update_count_label()
 
     def _on_download_started(self, data):
         info = self.downloading.get(data["serial"])
@@ -1178,21 +1282,36 @@ class PS3RPCS3GameUpdaterApp:
     def _on_download_finished(self, data):
         serial = data["serial"]
         self.downloading.pop(serial, None)
-        ok_count = sum(1 for _, ok, _ in data["results"] if ok)
-        completed_paths = [path for path, ok, _ in data["results"] if ok]
-        total = len(data["results"])
+        results = data["results"]
+        ok_count = sum(1 for _, ok, _ in results if ok)
+        completed_paths = [path for path, ok, _ in results if ok]
+        warning_count = sum(1 for _, ok, msg in results if ok and "WARNING:" in str(msg))
+        total = len(results)
         verb = "cancelled" if data.get("cancelled") else ("finished" if ok_count == total and total else "finished with errors")
         self._log(f"{data['title']} [{serial}]: {ok_count}/{total} pkg(s) — {verb}.")
-        for path, ok, msg in data["results"]:
-            mark = "✓" if ok else "✗"
+        for path, ok, msg in results:
+            if not ok:
+                mark = "✗"
+            elif "WARNING:" in str(msg):
+                mark = "⚠"
+            else:
+                mark = "✓"
             self._log(f"   {mark} {os.path.basename(path)}: {msg}")
-        self._set_status(
-            f"{data['title']}: {ok_count}/{total} package(s) downloaded." + (" (cancelled)" if data.get("cancelled") else "")
-        )
+        status = f"{data['title']}: {ok_count}/{total} package(s) downloaded."
+        if data.get("cancelled"):
+            status += " (cancelled)"
+        if warning_count:
+            status += f" — {warning_count} package(s) require RPCS3 signature validation"
+        self._set_status(status)
         self._refresh_tile(serial)
         self._pump_downloads()
-        if completed_paths and not data.get("cancelled"):
-            self.root.after(0, lambda: self._offer_rpcs3_install(serial, completed_paths))
+        install_ready = total > 0 and ok_count == total and not data.get("cancelled")
+        if completed_paths and not install_ready:
+            self._log("RPCS3 install was not offered: the package set is incomplete or failed.")
+        if install_ready:
+            self.root.after(
+                0, lambda: self._offer_rpcs3_install(serial, completed_paths, results),
+            )
 
 
 # --------------------------------------------------------------------- main ---

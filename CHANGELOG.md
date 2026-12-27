@@ -1,5 +1,28 @@
 # Changelog
 
+## [v2.0.4] - 2026-12-27 — engine-fix + identity-fix EXE, isolated acceptance completed
+
+### Fixed — all v2.0.4 fixes
+
+1. **Identity / version-suffix (new, 2026-12-27):** `_same_game_identity` (`updater/engine.py`) now strips trailing version digits before comparing titles, so Sony's package name `"The Last of Us 111"` matches the installed title `"The Last of Us"` — BCUS98174 (installed **01.11**) was wrongly showing an update. Same fix covers `"Assassins Creed 110"` vs `"Assassin's Creed 1.10"` and the raw SFO title `"The Last of Us™ 1.11"`. Tests added: `test_same_game_identity_strips_only_matching_version_suffix`, `test_classify_pkgs_drops_equal_last_of_us_version_when_identity_matches`, and `test_classify_pkgs_drops_equal_dead_space_2_version_when_identity_matches` (all fail on the old code).
+2. **Engine pending-filter:** `_classify_pkgs` / `_pending_pkgs` separate the raw Sony package list (audit only) from the actionable pending list, so an already-installed version cannot be re-downloaded just because Sony still publishes it.
+3. **Header counter:** `_update_count_label` refreshes from the same filtered updates as the footer, so header and footer agree.
+4. **Post-install version-state:** root SFO supplies installed `APP_VER`; equal/older Sony packages are filtered out of tiles, filters, details, Update All, and the actual download list.
+5. **Curated RPCS3 handoff:** `_prepare_rpcs3_handoff` builds an ordered `RPCS3 Install Queues/[serial] <timestamp>` folder containing only the completed batch (hard-linked, numbered `0001_`, …); the raw download folder is never passed to RPCS3, so old PKGs cannot leak into the install.
+6. **Download completeness / SHA-1 distinction:** byte count is checked first; a short response is deleted and fails the batch. A complete PKG with a stale Sony SHA-1 is kept with `WARNING: RPCS3 must validate the signature` (never called verified). `download_pkg` honors the planned `dest_name` (including DRM-free prefixes).
+7. **`fetch_updates` dedupe:** dedupes by URL (version + SHA-1 is not unique, especially when Sony omits hashes), reads `sha1` from either `<package>` or `<url>`, treats 404 as no updates, and raises on other HTTP errors.
+8. **SFO / PSF parser:** `_read_psf_strings` handles RPCS3's `\0PSF` layout (header/index) as well as classic `SFB\0` PS3 SFO files, without guessing entry offsets from a folder name. SFO-title precedence over `games.yml` names, `TITLE_ID` priority.
+9. **GUI install offer:** `_offer_rpcs3_install` offers RPCS3 only when every item is complete, warns on missing files, marks `⚠` for SHA-1 warnings, and only installs when `install_ready`. GUI no longer re-filters the engine's pending list (double-filter bug).
+10. **Version bump:** app self-identifies as **v2.0.4** (header, `__version__`, Windows version resource 2.0.4.0).
+
+### Shipped EXE
+
+- `dist/ps3-rpcs3-game-updater.exe` — **39,638,535 bytes**, SHA-256 **`e535860779750e674bfadf983a218ed8f97c4c5f4871ef3314c7052f9c126951`** (02:32 build, identity-v2). Previous builds preserved as `ps3-rpcs3-game-updater-v2.0.4-pre-identity-v2-backup-2026-12-27.exe` (`e5358607…`, 39,637,282 bytes) and `ps3-rpcs3-game-updater-v2.0.4-pre-identity-fix-backup-2026-12-27.exe` (`a621ae90…`, 39,637,105 bytes). `SHA256SUMS.txt` updated to match.
+- Isolated acceptance (`isolated-rpcs3 test workspace`): BLUS30089 01.00 → 01.10 install-only, no boot; `tools/rpcs3_e2e.py verify` → **`ISOLATED_END_TO_END=PASS`**; real config restored.
+- Real-library relaunch (same `e5358607…` EXE, 02:07): `RPCS3 root`, **47 games • 8 need updates**; BLUS30089 **Up to date** (01.10) and BCUS98174 **Up to date** (01.11). `Update all available` not pressed.
+- Tests: **30 passed** (pytest); legacy `test_bugs.py` 13/13, `test_v203.py` 7/7. No commit/push/GitHub release yet — owner's separate decision.
+
+
 ## [v2.0.3] - 2026-11-17 — bug fixes + community buttons
 
 New suite: `tests/test_v203.py` (7 checks, offline). Each bug reproduced RED

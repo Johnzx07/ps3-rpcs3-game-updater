@@ -6,11 +6,18 @@
 
 It does not need a PlayStation account, modify game content, or bypass DRM. Use it only with games you legally own.
 
-## Download v2
+## Download
 
-Download **`ps3-rpcs3-game-updater.exe`** from the [v2.0.3 release](https://github.com/Johnzx07/ps3-rpcs3-game-updater/releases/tag/v2.0.3), then double-click it. The build is self-contained; Windows may show a SmartScreen notice because this is an unsigned community application.
+**The current local build is v2.0.4 (identity-v2, 2026-12-27 02:32):** run `dist\ps3-rpcs3-game-updater.exe`, or use `Start PS3 RPCS3 Game Updater.bat`, which prefers that EXE. Its SHA-256 is `e5358607…` — recorded in `SHA256SUMS.txt`.
 
-The release also includes `SHA256SUMS.txt`. The v2.0.3 executable SHA-256 is `4cea8712bc5a60c685e5b75ca0bc16abae8c83794db6bb652a16aa9072187da0`.
+The [GitHub v2.0.3 release](https://github.com/Johnzx07/ps3-rpcs3-game-updater/releases/tag/v2.0.3) still downloads the **older** executable (`4cea8712…da0`). The v2.0.4 identity-v2 build has been proven locally (isolated BLUS30089 install, `ISOLATED_END_TO_END=PASS`; real library **8 of 47** need updates, BLUS30089 and BCUS98174 Up to date; **30 tests** passed) but not published to GitHub yet; publishing that release is a separate delivery step, not something this local build claims to have done.
+
+## What is new in v2.0.4
+
+- **Version-suffix identity fix:** `_same_game_identity` strips a trailing number only when it matches the package version (111 = 01.11, 110 = 01.10, 102 = 01.02), so Dead Space 2 and Dead Space 3 stay different games.
+- **Pending-filter engine:** only packages newer than the installed version are offered; already-installed versions are never re-downloaded.
+- **Curated RPCS3 handoff:** only the completed batch is handed to RPCS3, in order, so old PKGs cannot leak into the install.
+- **Download completeness first:** byte count is checked before the SHA-1 decision, so a short response is deleted and fails the batch.
 
 ## What is new in v2
 
@@ -28,9 +35,9 @@ The release also includes `SHA256SUMS.txt`. The v2.0.3 executable SHA-256 is `4c
 1. **Choose RPCS3.** Open **Settings** and select the folder containing `rpcs3.exe`. The app scans `config\games.yml` and `dev_hdd0\game` to build your library.
 2. **Find a game.** Use **Search library** for a local title or serial, or enter an exact serial such as `BLUS30675` under **Title ID** and choose **Check updates**.
 3. **Review the sidebar.** Click a card or **Details**. The sidebar shows the game, every available update, package sizes, and download activity.
-4. **Download in order.** Choose **Update** on a game or **Update all available**. Packages are saved in a separate game folder and verified against Sony’s listed SHA-1 values.
-5. **Open the files or install.** Use **Open download folder** to inspect the PKGs. After a successful download, choose **Yes** to send that game’s package folder to RPCS3.
-6. **Let RPCS3 finish.** If RPCS3 is already open, the updater waits for it to close and then starts one installer instance. When RPCS3 starts fresh, it may finish scanning its library before it displays its own package-review window. Review the list and choose **Install** in RPCS3.
+4. **Download in order.** Choose **Update** on a game or **Update all available**. The app checks the received byte count against both HTTP `Content-Length` and Sony’s declared package size. It then compares Sony’s SHA-1 when one is supplied. A short response is deleted and fails the batch. A complete response with a different hash is preserved and handed off with a **⚠ warning**, because Sony sometimes publishes a stale hash for a re-issued PKG; the updater never calls that file SHA-1-verified.
+5. **Open the files or install.** Use **Open download folder** to inspect the PKGs. After **every** package in the batch completes, choose **Yes** to open RPCS3’s installer. The app creates `RPCS3 Install Queues\<serial> <timestamp>` containing only this batch’s PKGs, numbered `0001_`, `0002_`, etc., and passes that queue to RPCS3. It does not pass the raw download folder, which could reintroduce older packages.
+6. **Let RPCS3 finish the install.** If RPCS3 is already open, the updater waits for it to close and then starts one installer instance. In RPCS3’s **PKG Installation** dialog, review the ordered list and click **Install**. Then choose whether to enable **Precompile caches**. If it stays checked (RPCS3’s default), RPCS3 will boot the updated game after installation to build its PPU/SPU/LLVM caches—so expect a gameplay launch, not just a quiet installer exit. Uncheck it when you want only the update installed; the game will compile those caches on its next normal launch instead.
 
 Downloaded packages are organized like this:
 
@@ -93,7 +100,17 @@ The executable is written to `dist\ps3-rpcs3-game-updater.exe`. See [BUILD_EXE.m
 
 ## Security and update sources
 
-The app uses Sony’s public PS3 update metadata and package endpoints. It checks downloaded package SHA-1 values supplied by that metadata, and RPCS3 validates packages when installing them. Sony’s legacy endpoint certificate behavior is documented in [SECURITY.md](SECURITY.md).
+The app uses Sony’s public PS3 update metadata and package endpoints. It validates the **download’s completeness first**, then compares the resulting file’s SHA-1 with Sony’s listing when available. A matching hash is reported as verified. A mismatch is reported as `WARNING: RPCS3 must validate the signature`; the complete PKG is still handed off because RPCS3 can validate its own PKG signature and Sony’s XML hash may be stale. A truncated PKG is never promoted to that handoff state. Sony’s legacy endpoint certificate behavior is documented in [SECURITY.md](SECURITY.md).
+
+## Test the delivered source
+
+```powershell
+python -m pytest tests/ -q
+python tests/test_bugs.py
+python tests/test_v203.py
+```
+
+`tests/conftest.py` excludes the two legacy scripts from pytest collection because they execute and call `sys.exit()` at import. They still run directly and must remain green. `tests/test_regressions.py` is the normal pytest suite for the audited bugs.
 
 ## Feedback & Support
 

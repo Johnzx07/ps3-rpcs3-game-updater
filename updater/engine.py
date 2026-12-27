@@ -5,13 +5,19 @@ queue.Queue that the GUI drains on its main thread via `after()` polling:
 
     scanned          {games: [GameInfo], rpcs3_dir: str}
     scan_error       {error: str}
-    updates_found    {serial, name|None, latest: UpdateInfo|None, count: int}
+    updates_found    {serial, name|None, latest: UpdateInfo|None, count: int, warning: str}
     lookup_error     {serial, error: str}
     art_ready        {serial, image: PIL.Image|None}
     scan_done        {}
     download_started {serial, title, total_pkgs, total_bytes}
     pkg_progress     {serial, index, done, total}
     download_finished{serial, title, results: [(path, ok, msg)], cancelled: bool}
+
+``self.updates[serial]`` holds the pending UpdateInfo list the GUI renders. The
+raw Sony package dicts stay in ``self._pkgs`` for audit, while
+``self._pending_pkgs[serial]`` is the only list ``start_download()`` may queue
+for RPCS3, so an already-installed version cannot be re-downloaded just because
+Sony still publishes it.
 
 All Sony-facing behavior (PSN lookup, TMDB meta, local-first art, PKG download
 with SHA-1 verification and cancellation) is delegated to the verified logic in
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import io
 import queue as _queue
+import re
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -40,6 +47,113 @@ from .scanner import build_library, detect_rpcs3_dir
 LOOKUP_TIMEOUT = 20
 
 
+def _version_parts(value):
+    """Return comparable numeric parts, or None when not numeric.
+
+    Mirrors gui_app._version_parts so the engine and the GUI classify the same
+    version string identically; trailing zero components are insignificant.
+    """
+    if not value:
+        return None
+    parts = str(value).strip().split(".")
+    if not parts or any(not part.isdigit() for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def _title_key(value) -> str:
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+def _version_code(version) -> int | None:
+    """Version code for a Sony package name, e.g. 01.11 -> 111, 01.10 -> 110.
+
+    Sony appends this code to the package name ("The Last of Us 111").
+    A trailing digit run is a version tag only when it decodes to
+    major * 100 + minor, so "Dead Space 2" (code 102) keeps its 2.
+    """
+    if not version:
+        return None
+    try:
+        parts = [int(x) for x in str(version).strip().split(".") if x.strip().isdigit()]
+    except ValueError:
+        return None
+    if len(parts) < 2:
+        return None
+    return parts[0] * 100 + parts[1]
+
+
+def _strip_version_suffix(key: str, code: int | None) -> str:
+    """Drop the trailing digits only when they are the package version code.
+
+    With a code, "thelastofus111" -> "thelastofus" (111 = 01.11) but
+    "deadspace2" stays "deadspace2" (2 != 102). Without a code, strip
+    unconditionally (backwards-compatible fallback).
+    """
+    if code is None:
+        return key.rstrip("0123456789")
+    i = len(key)
+    while i > 0 and key[i - 1].isdigit():
+        i -= 1
+    if i == len(key) or int(key[i:]) != code:
+        return key
+    return key[:i]
+
+
+def _same_game_identity(sfo_title, sony_name, display_name, version=None) -> bool:
+    """Only suppress a package when all three metadata sources name this game.
+
+    RPCS3 can contain a folder whose SFO belongs to a different game than the
+    card's PSN/TMDB identity. In that case APP_VER is not a safe install-version
+    signal, so the published packages must remain actionable.
+    """
+    code = _version_code(version)
+    installed = _strip_version_suffix(_title_key(sfo_title), code)
+    published = _strip_version_suffix(_title_key(sony_name), code)
+    display = _strip_version_suffix(_title_key(display_name), code)
+    if not installed or installed != published or not display:
+        return False
+    # TMDB often omits the Sony version suffix (Assassins Creed vs
+    # Assassins Creed 110), so allow a prefix in either direction.
+    return display == published or published.startswith(display) or display.startswith(published)
+
+
+def _classify_pkgs(serial, game, pkgs, sony_name, display_name):
+    """Return (pending UpdateInfo, pending raw PKG dicts, warning).
+
+    The second return value is the list RPCS3 will actually receive. Keeping a
+    separate raw list for audit must never make that list actionable again.
+    """
+    raw_pkgs = list(pkgs or [])
+    if not raw_pkgs:
+        return [], [], ""
+    updates = [pkg_to_update(serial, pkg) for pkg in raw_pkgs]
+    if game is None or not _same_game_identity(
+        getattr(game, "title", ""), sony_name, display_name,
+        version=(raw_pkgs[0].get("version") if raw_pkgs else None),
+    ):
+        warning = (
+            "Installed SFO title/version does not match PSN/TMDB identity; "
+            "keeping all published packages instead of hiding a possibly needed update."
+        )
+        return updates, raw_pkgs, warning
+    installed = _version_parts(getattr(game, "version", None))
+    if installed is None:
+        return updates, raw_pkgs, (
+            "Installed APP_VER is unreadable; keeping all published packages."
+        )
+    pending_pkgs = []
+    for pkg in raw_pkgs:
+        candidate = _version_parts(pkg.get("version"))
+        if candidate is None or candidate > installed:
+            pending_pkgs.append(pkg)
+    pending_updates = [pkg_to_update(serial, pkg) for pkg in pending_pkgs]
+    return pending_updates, pending_pkgs, ""
+
+
 class UpdateEngine:
     """Owns the library state and all background work for one app session."""
 
@@ -48,13 +162,16 @@ class UpdateEngine:
         self.library: List[GameInfo] = []
         self.updates: Dict[str, List[UpdateInfo]] = {}
         self.names: Dict[str, str] = {}          # serial -> PSN/TMDB display name
+        self.package_names: Dict[str, str] = {}  # serial -> Sony name used for the PKG folder
         self.art: Dict[str, object] = {}         # serial -> PIL.Image (remote/cached)
         self.rpcs3_dir: str = ""
         self.downloads_dir: str = default_downloads_dir()
         self.max_downloads: int = 4
         self.allow_remote_art: bool = True
         self.resolver = ArtworkResolver(art_cache_dir(self.downloads_dir), False)
-        self._pkgs: Dict[str, List[dict]] = {}   # serial -> raw Sony pkg dicts
+        self._pkgs: Dict[str, List[dict]] = {}   # serial -> raw Sony pkg dicts (audit only)
+        self._pending_pkgs: Dict[str, List[dict]] = {}  # serial -> actionable pending pkg dicts
+        self.metadata_warnings: Dict[str, str] = {}     # serial -> identity/version warning
         self._stop_events: Dict[str, threading.Event] = {}
         self._lock = threading.Lock()
 
@@ -108,6 +225,41 @@ class UpdateEngine:
             art_cache_dir(self.downloads_dir), allow_remote=self.allow_remote_art
         )
 
+    # ------------------------------------------------------- lookup storage
+    def _store_lookup_result(self, serial, name, pkgs, meta_name):
+        """Classify raw Sony packages and store the actionable pending list.
+
+        Returns ``(pending_updates, warning)``. The raw package dicts stay in
+        ``self._pkgs`` for audit; ``self._pending_pkgs`` is the ONLY list that
+        ``start_download()`` may hand to RPCS3, so an already-installed version
+        can never be re-queued even though Sony still publishes it.
+        """
+        game = next((g for g in self.library if g.serial == serial), None)
+        display_name = meta_name or name or ""
+        pending_updates, pending_pkgs, warning = _classify_pkgs(
+            serial, game, pkgs, name, display_name
+        )
+        with self._lock:
+            self.updates[serial] = pending_updates
+            self._pending_pkgs[serial] = pending_pkgs
+            self._pkgs[serial] = list(pkgs)
+            if display_name:
+                self.names[serial] = display_name
+            if name:
+                self.package_names[serial] = name
+            if warning:
+                self.metadata_warnings[serial] = warning
+            else:
+                self.metadata_warnings.pop(serial, None)
+        return pending_updates, warning
+
+    def _clear_lookup_result(self, serial):
+        """A failed lookup must not leave an older pending package set armed."""
+        with self._lock:
+            self.updates[serial] = []
+            self._pending_pkgs[serial] = []
+            self.metadata_warnings.pop(serial, None)
+
     # ----------------------------------------------------------------- rescan
     def rescan(self):
         """Detect the RPCS3 folder, build the local library (emitted immediately),
@@ -128,9 +280,14 @@ class UpdateEngine:
                 library.extend(g for g in manual if g.serial not in seen)
                 library.sort(key=lambda g: (g.display_title.lower(), g.serial))
                 self.library = library
-                gone = {s for s in list(self.updates) if s not in {g.serial for g in library}}
+                # A fresh scan starts every game from "checking": clear the
+                # previous pending lists so a stale raw package set can never
+                # be re-offered or re-queued before this scan's lookup lands.
+                self.updates = {}
+                self._pending_pkgs = {}
+                self.metadata_warnings = {}
+                gone = {s for s in list(self._pkgs) if s not in {g.serial for g in library}}
                 for s in gone:
-                    self.updates.pop(s, None)
                     self._pkgs.pop(s, None)
             self._emit("scanned", games=list(library), rpcs3_dir=rpcs3)
         except Exception as exc:  # noqa: BLE001 - surface a readable error in the UI
@@ -150,16 +307,13 @@ class UpdateEngine:
                     serial, timeout=LOOKUP_TIMEOUT, rpcs3_dir=self.rpcs3_dir
                 )
             except Exception as exc:  # LookupError/ValueError from fetch_updates
+                self._clear_lookup_result(serial)
                 self._emit("lookup_error", serial=serial, error=str(exc))
                 continue
 
-            updates = [pkg_to_update(serial, p) for p in pkgs]
-            display_name = meta_name or name or ""
-            with self._lock:
-                self.updates[serial] = updates
-                self._pkgs[serial] = list(pkgs)
-                if display_name:
-                    self.names[serial] = display_name
+            pending_updates, warning = self._store_lookup_result(
+                serial, name, pkgs, meta_name
+            )
 
             image = None
             if icon_bytes and _PILImage is not None:
@@ -171,13 +325,13 @@ class UpdateEngine:
             game = next((g for g in self.library if g.serial == serial), None)
             self._attach_art(serial, image, game)
 
-            latest = updates[-1] if updates else None
             self._emit(
                 "updates_found",
                 serial=serial,
-                name=display_name or None,
-                latest=latest,
-                count=len(updates),
+                name=self.names.get(serial) or None,
+                latest=pending_updates[-1] if pending_updates else None,
+                count=len(pending_updates),
+                warning=warning,
             )
         self._emit("scan_done")
 
@@ -225,13 +379,9 @@ class UpdateEngine:
                 serial, timeout=LOOKUP_TIMEOUT, rpcs3_dir=self.rpcs3_dir
             )
 
-            updates = [pkg_to_update(serial, pkg) for pkg in pkgs]
-            display_name = meta_name or name or ""
-            with self._lock:
-                self.updates[serial] = updates
-                self._pkgs[serial] = list(pkgs)
-                if display_name:
-                    self.names[serial] = display_name
+            pending_updates, warning = self._store_lookup_result(
+                serial, name, pkgs, meta_name
+            )
 
             image = None
             if icon_bytes and _PILImage is not None:
@@ -246,19 +396,21 @@ class UpdateEngine:
             self._emit(
                 "updates_found",
                 serial=serial,
-                name=display_name or None,
-                latest=updates[-1] if updates else None,
-                count=len(updates),
+                name=self.names.get(serial) or None,
+                latest=pending_updates[-1] if pending_updates else None,
+                count=len(pending_updates),
+                warning=warning,
             )
         except Exception as exc:  # noqa: BLE001 - surfaced by the UI
+            self._clear_lookup_result(serial)
             self._emit("lookup_error", serial=serial, error=str(exc))
 
     # --------------------------------------------------------------- downloads
     def start_download(self, serial: str):
         """Download every published update for one game (ascending install order)."""
         with self._lock:
-            pkgs = list(self._pkgs.get(serial) or [])
-            name = self.names.get(serial) or ""
+            pkgs = list(self._pending_pkgs.get(serial) or [])
+            name = self.package_names.get(serial) or self.names.get(serial) or ""
             if not name:
                 game = next((g for g in self.library if g.serial == serial), None)
                 name = (game.title if game is not None else "") or serial

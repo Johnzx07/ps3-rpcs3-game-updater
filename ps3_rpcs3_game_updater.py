@@ -203,8 +203,11 @@ def fetch_updates(title_id: str, timeout: int = 20):
     except requests.RequestException as e:
         raise ValueError(f"Network error contacting PSN: {e}") from e
 
-    if r.status_code != 200 or not r.text.strip():
-        # 'Not found' body or empty => no updates (or unknown id; both look the same)
+    if r.status_code == 404:
+        return None, []
+    if r.status_code != 200:
+        raise ValueError(f"PSN returned HTTP {r.status_code} for {title_id}")
+    if not r.text.strip():
         return None, []
 
     try:
@@ -242,7 +245,7 @@ def fetch_updates(title_id: str, timeout: int = 20):
         for u_el in tag_el.findall("url"):
             ver = (u_el.get("version") or "").strip()
             size_s = u_el.get("size", "0")
-            sha1 = u_el.get("sha1sum", "")
+            sha1 = u_el.get("sha1sum") or tag_el.get("sha1") or ""
             url_ = u_el.text.strip() if u_el.text else ""
             if not url_:
                 continue
@@ -254,15 +257,23 @@ def fetch_updates(title_id: str, timeout: int = 20):
                 "drm_free": True,
             })
 
-    # De-duplicate (some titles list the same pkg twice) and sort by version
-    seen = set()
-    unique = []
+    # The same package can appear once as <package> and once as DRM-free
+    # <url>. Deduplicate by URL: version + SHA-1 is not unique, especially
+    # when Sony omits hashes, and would silently drop a required PKG.
+    by_url = {}
     for p in pkgs:
-        key = (p["version"], p["sha1"])
-        if key in seen or not p["url"]:
+        url = p["url"]
+        if not url:
             continue
-        seen.add(key)
-        unique.append(p)
+        existing = by_url.get(url)
+        if existing is None:
+            by_url[url] = p
+        else:
+            if not existing.get("sha1") and p.get("sha1"):
+                existing["sha1"] = p["sha1"]
+            if not existing.get("size") and p.get("size"):
+                existing["size"] = p["size"]
+    unique = list(by_url.values())
     unique.sort(key=lambda p: version_key(p["version"]))
 
     return sanitize_name(game_name), unique
@@ -435,32 +446,47 @@ def sha1_of_file(path: Path, chunk: int = 1 << 20):
     return h.hexdigest()
 
 
-def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None):
-    """Download one pkg to dest_dir/<basename>. Returns (path, ok, message).
+def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None, dest_name=""):
+    """Download one pkg to dest_dir/<dest_name or URL basename>.
 
-    progress_cb(done_bytes, total_bytes) is called periodically.
-    Skips re-download if a file of the right size already exists.
-    SHA-1 is checked against Sony's metadata; on mismatch the file is KEPT
-    with a warning — Sony has stale hashes for some re-issued packages, and
-    RPCS3 verifies PKG signatures itself at install time (final gate).
-    Partial files are deleted on network failure.
+    Returns (path, ok, message). progress_cb(done_bytes, total_bytes) is called
+    periodically and once when an existing file is reused.
+
+    `ok=True` means the final PKG is complete and safe to hand to RPCS3 for
+    review; it does NOT mean Sony's SHA-1 matched. A short response is always
+    `ok=False` and its `.part` file is deleted. If Sony supplied a SHA-1 and the
+    complete file differs, the file is still `ok=True` for handoff, but the
+    message contains `WARNING:` and says RPCS3 must validate its signature.
+    This distinction is required because some real Sony re-issued PKGs have
+    stale metadata hashes; rejecting every mismatch makes the updater useless.
     """
-    fname = os.path.basename(pkg["url"].split("?")[0]) or f"{pkg['version']}.pkg"
+    fname = Path(dest_name).name if dest_name else (
+        os.path.basename(pkg["url"].split("?")[0]) or f"{pkg['version']}.pkg"
+    )
+    expected_size = _pkg_int(pkg.get("size"))
+    expected_sha1 = (pkg.get("sha1") or "").lower()
     dest_dir.mkdir(parents=True, exist_ok=True)
     final = dest_dir / fname
     tmp = dest_dir / (fname + ".part")
 
-    if final.exists() and final.stat().st_size == pkg["size"]:
-        # Verify the SHA-1 of the existing file too — skipping on size alone
-        # contradicts the hash-check policy documented above.
-        if pkg["sha1"]:
-            digest = sha1_of_file(final)
-            if digest != pkg["sha1"]:
-                return str(final), True, (
-                    f"already present, but SHA-1 differs from Sony's listing: "
-                    f"{digest[:8]}… vs {pkg['sha1'][:8]}…"
-                )
-        return str(final), True, "already present"
+    if expected_size > 0 and final.exists() and final.stat().st_size == expected_size:
+        # Reuse the complete file, but preserve the verification distinction:
+        # a same-size file with a different hash is NOT a verified PKG.
+        digest = sha1_of_file(final) if expected_sha1 else ""
+        if progress_cb:
+            progress_cb(expected_size, expected_size)
+        if expected_sha1 and digest != expected_sha1:
+            return str(final), True, (
+                f"already present — WARNING: SHA-1 differs from Sony's listing: "
+                f"{digest[:8]}… vs {expected_sha1[:8]}…; size matches, but "
+                "RPCS3 must validate the signature"
+            )
+        if expected_sha1:
+            return str(final), True, "already present — size and SHA-1 verified"
+        return str(final), True, (
+            "already present — WARNING: Sony supplied no SHA-1; "
+            "size matches, but RPCS3 must validate the signature"
+        )
 
     try:
         # TLS note (verified against the live endpoint — see README "Security"):
@@ -471,7 +497,7 @@ def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None):
         # CDN request only and must never be reused for unrelated domains.
         with requests.get(pkg["url"], stream=True, timeout=60, verify=False) as r:
             r.raise_for_status()
-            total = int(r.headers.get("Content-Length") or pkg["size"] or 0)
+            total = _pkg_int(r.headers.get("Content-Length")) or expected_size
             done = 0
             last_report = 0.0
             with open(tmp, "wb") as f:
@@ -487,21 +513,34 @@ def download_pkg(pkg: dict, dest_dir: Path, progress_cb=None, stop_event=None):
                         progress_cb(done, total)
                         last_report = now
 
-        # A CDN can close the connection cleanly after a short body; with no
-        # SHA-1 on record nothing else catches the truncation, and the partial
-        # .pkg would be kept and reported "ok" (RPCS3's install then fails).
-        if total and done != total and not (pkg.get("sha1") or "").lower():
+        # Check the actual byte count BEFORE interpreting a SHA-1 mismatch as
+        # stale Sony metadata. Otherwise a cleanly truncated response is
+        # renamed to the final .pkg and reported as a successful update.
+        if (expected_size and done != expected_size) or (total and done != total):
             tmp.unlink(missing_ok=True)
-            return str(final), False, f"incomplete download ({done}/{total} bytes)"
+            required_size = expected_size or total
+            return str(final), False, f"incomplete download ({done}/{required_size} bytes)"
 
         digest = sha1_of_file(tmp)
-        if pkg["sha1"] and digest != pkg["sha1"]:
-            os.replace(tmp, final)  # keep it — see docstring; RPCS3 re-verifies at install
-            return str(final), True, f"downloaded (SHA-1 differs from Sony's listing: {digest[:8]}… vs {pkg['sha1'][:8]}…)"
+        # The byte-count check above has already proved that this is the whole
+        # response. A hash mismatch therefore means "Sony metadata is stale or
+        # the file is corrupt", not "the download was truncated". Keep the
+        # complete PKG for RPCS3's signature gate, but never hide that caveat.
         os.replace(tmp, final)
         if progress_cb:
-            progress_cb(total or done, total or done)
-        return str(final), True, "ok"
+            progress_cb(done, total or done)
+        if expected_sha1 and digest != expected_sha1:
+            return str(final), True, (
+                f"complete download — WARNING: SHA-1 differs from Sony's listing: "
+                f"{digest[:8]}… vs {expected_sha1[:8]}…; "
+                "RPCS3 must validate the signature"
+            )
+        if expected_sha1:
+            return str(final), True, "ok — size and SHA-1 verified"
+        return str(final), True, (
+            "complete download — WARNING: Sony supplied no SHA-1; "
+            "RPCS3 must validate the signature"
+        )
     except InterruptedError as e:
         tmp.unlink(missing_ok=True)
         return str(final), False, str(e)
@@ -852,7 +891,10 @@ def run_gui():
             def cb(done, total, _iid=iid):
                 ev_q.put(("dl_progress", _iid, done, total))
 
-            path, ok, msg = download_pkg(pkg, dest.parent, progress_cb=cb, stop_event=stop_event)
+            path, ok, msg = download_pkg(
+                pkg, dest.parent, progress_cb=cb, stop_event=stop_event,
+                dest_name=dest.name,
+            )
             if ok:
                 ev_q.put(("dl_done", iid, path, msg))
             else:
@@ -957,7 +999,8 @@ def run_gui():
                         state["done_bytes"] += r.get("size", 0)
                         state["inflight_bytes"] = 0
                         overall.configure(value=state["done_bytes"])
-                        set_row(iid, status=f"\u2713 {msg2} \u2014 {path}")
+                        mark = "⚠" if "WARNING:" in msg2 else "✓"
+                        set_row(iid, status=f"{mark} {msg2} — {path}")
                 elif kind == "dl_fail":
                     _, iid, err = msg
                     state["inflight_bytes"] = 0
@@ -967,8 +1010,19 @@ def run_gui():
                     btn_dl.configure(state="normal")
                     btn_stop.configure(state="disabled")
                     overall.configure(value=state["done_bytes"])
-                    n_ok = sum(1 for r in state["rows"].values() if str(r.get("status", "")).startswith("\u2713"))
-                    status_lbl.configure(text=f"Done. {n_ok} update(s) ready to install \u2014 drag the .pkg files into RPCS3 or use File \u2192 Install Packages.")
+                    n_ok = sum(
+                        1 for r in state["rows"].values()
+                        if str(r.get("status", "")).startswith(("✓", "⚠"))
+                    )
+                    n_warn = sum(
+                        1 for r in state["rows"].values()
+                        if "WARNING:" in str(r.get("status", ""))
+                    )
+                    warning_note = (
+                        f" — {n_warn} package(s) require RPCS3 signature validation"
+                        if n_warn else ""
+                    )
+                    status_lbl.configure(text=f"Done. {n_ok} update(s) ready for RPCS3 review{warning_note}")
                 else:
                     print(f"[ps3-rpcs3-game-updater] unknown event: {msg!r}", file=sys.stderr, flush=True)
         except queue.Empty:
@@ -1013,11 +1067,14 @@ def run_cli(serials, out_dir):
             print(f"\r      downloading {done/1048576:.1f}/{total/1048576:.1f} MB ({done/total*100:.0f}%)", end="", flush=True)
 
         for i, (p, dest) in enumerate(plan, 1):
-            path, ok, msg = download_pkg(p, dest.parent, progress_cb=cb)
+            path, ok, msg = download_pkg(
+                p, dest.parent, progress_cb=cb, dest_name=dest.name,
+            )
             print()
             if ok:
                 total_ok += 1
-                print(f"   [{i}] OK ({msg}): {path}")
+                label = "OK WITH WARNING" if "WARNING:" in msg else "OK"
+                print(f"   [{i}] {label} ({msg}): {path}")
             else:
                 print(f"   [{i}] FAILED: {msg}")
     print(f"\nDone. {total_ok} package(s) downloaded to {base}")

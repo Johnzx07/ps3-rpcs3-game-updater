@@ -228,22 +228,86 @@ def load_games_yml(rpcs3_dir: str) -> List[Dict[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
-# PARAM.SFO reader (minimal, strings only)
+# PARAM.SFO reader (PS3 SFO and RPCS3 PSF layouts)
 # --------------------------------------------------------------------------- #
 
-def read_sfo_strings(path: str) -> Dict[str, str]:
-    """Read string values from a PS3 PARAM.SFO file. Returns {} on failure.
+def _read_psf_strings(data: bytes) -> Dict[str, str]:
+    """Read string entries from the \\0PSF format used by RPCS3.
 
-    Classic (PS3 game) SFO layout: 32-byte little-endian header
-    (magic, version, maxent, entry_size, nument, key_len, data_len, padding),
-    entry table starting immediately after at offset 32. VITA 'PSF\\0' files use
-    a different layout and are out of scope — they simply return {}.
+    Header: magic/version, key-table offset, data-table offset, entry count.
+    Each 16-byte index entry is key offset, format, used length, maximum
+    length, and data offset. Integer entries are skipped; string/array entries
+    are returned as text. All offsets are validated before slicing.
+    """
+    if len(data) < 20:
+        return {}
+    try:
+        _magic, version, key_table, data_table, num_entries = struct.unpack_from("<5I", data, 0)
+    except struct.error:
+        return {}
+    index_end = 20 + num_entries * 16
+    if (
+        version != 0x00000101
+        or key_table < 20
+        or key_table > data_table
+        or data_table > len(data)
+        or index_end > key_table
+    ):
+        return {}
+
+    out: Dict[str, str] = {}
+    for i in range(num_entries):
+        try:
+            key_offset, fmt, length, max_length, data_offset = struct.unpack_from(
+                "<HHIII", data, 20 + i * 16,
+            )
+        except struct.error:
+            return {}
+        if length > max_length:
+            return {}
+        value_start = data_table + data_offset
+        value_end = value_start + length
+        if value_start > len(data) or value_end > len(data):
+            return {}
+
+        key_start = key_table + key_offset
+        if key_start >= data_table:
+            return {}
+        key_end = data.find(b"\x00", key_start, data_table)
+        if key_end < 0:
+            return {}
+        key = data[key_start:key_end].decode("ascii", "ignore").strip()
+        if not key or not all(c.isalnum() or c == "_" for c in key):
+            return {}
+
+        if fmt == 0x0404:  # uint32; this reader intentionally returns strings
+            continue
+        if fmt not in (0x0004, 0x0204):  # unknown/binary formats are ignored
+            continue
+        raw = data[value_start:value_end]
+        if fmt == 0x0204:  # NUL-terminated UTF-8 string
+            raw = raw.split(b"\x00", 1)[0]
+        text = raw.decode("utf-8", "replace").strip("\x00").strip()
+        if any(ord(c) < 0x20 for c in text):
+            continue
+        out[key] = text
+    return out
+
+
+def read_sfo_strings(path: str) -> Dict[str, str]:
+    """Read string values from RPCS3 PSF or classic PS3 PARAM.SFO files.
+
+    RPCS3's dev_hdd0/game files use the \\0PSF header/index layout. Disc PS3
+    files can use the older SFB\\0 layout; both are handled without guessing
+    entry offsets from a folder name.
     """
     try:
         with open(path, "rb") as fh:
             data = fh.read(1024 * 1024)
     except OSError:
         return {}
+    if data[:4] == b"\x00PSF":
+        return _read_psf_strings(data)
     if len(data) < 32 or data[:4] != b"SFB\x00":
         return {}
     try:
@@ -364,11 +428,13 @@ def _folder_game_info(folder: str) -> Optional[GameInfo]:
             sfo_path = nested
 
     title = ""
+    app_ver = None
     serial = name.upper()
     if os.path.isfile(sfo_path):
         strings = read_sfo_strings(sfo_path)
         title = strings.get("TITLE", "")
-        sfo_serial = (strings.get("SERIAL") or "").upper()
+        app_ver = strings.get("APP_VER") or None
+        sfo_serial = (strings.get("TITLE_ID") or strings.get("SERIAL") or "").upper()
         if is_valid_serial(sfo_serial):
             serial = sfo_serial
 
@@ -387,7 +453,7 @@ def _folder_game_info(folder: str) -> Optional[GameInfo]:
     return GameInfo(
         serial=serial,
         title=title,
-        version=_installed_version_from_folder(folder),
+        version=_installed_version_from_folder(folder) or app_ver,
         path=os.path.normpath(folder),
         source="folder",
     )
@@ -446,7 +512,9 @@ def build_library(rpcs3_dir: str, games_root: Optional[str] = None) -> List[Game
         else:
             existing.path = folder_info.path
             existing.source = "both"
-            if not existing.title and folder_info.title:
+            # Prefer the readable SFO title over a path-derived games.yml
+            # name such as 'BCUS98176-Resistance 3'.
+            if folder_info.title:
                 existing.title = folder_info.title
             if folder_info.version:
                 existing.version = folder_info.version

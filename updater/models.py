@@ -24,7 +24,7 @@ class GameInfo:
 
     serial: str = ""
     title: str = ""
-    version: Optional[str] = None          # installed base-game version, if known
+    version: Optional[str] = None          # installed update/base version, if known
     path: str = ""                          # absolute path to the game folder
     source: str = "folder"                  # 'yml' | 'folder' | 'both'
     yml_version: Optional[str] = None       # version recorded in games.yml
