@@ -1,4 +1,4 @@
-v2.0.5 - the warning that cried "damaged" on every perfect file
+v2.0.5 - no more false checksum warning on perfect files
 
 One bug this time. Same hunting as v2.0.2, v2.0.3 and v2.0.4, just one, and it was in the one place you trust most: the check that says a download is good. Here it is in plain words, with an honest grade for how bad it actually was.
 
@@ -22,7 +22,7 @@ The same scale as v2.0.2, v2.0.3 and v2.0.4, so the grades mean the same thing:
 
 **What you saw:** every update said `WARNING: SHA-1 differs from Sony's listing`. Even the good ones. A file that was perfect got the same warning as a file that was damaged, so the warning meant nothing. You could not tell which one you had.
 
-**What was actually going on:** Sony's `sha1sum` is not the SHA-1 of the whole file. It is the SHA-1 of the package without its last 32 bytes. Those last 32 bytes hold that same SHA-1 (20 bytes) and 12 zero bytes. The app hashed the whole file, so it never matched Sony's listing - every time, on every package. The old explanation in the code and the docs, "Sony sometimes lists a stale hash", was wrong. I checked three real packages: whole file, 0 of 3 matched Sony; without the last 32 bytes, 3 of 3 matched. That is what was going on. The install itself always worked - RPCS3 checks the signature itself. Only the warning lied.
+**What was actually going on:** Sony's `sha1sum` is not the SHA-1 of the whole file. It is the SHA-1 of the package without its last 32 bytes. Those last 32 bytes hold that same SHA-1 (20 bytes) and 12 zero bytes. The app hashed the whole file, so it never matched Sony's listing - every time, on every package. The old explanation in the code and the docs, "Sony sometimes lists a stale hash", was wrong. I checked three real packages: whole file, 0 of 3 matched Sony; without the last 32 bytes, 3 of 3 matched. The install itself always worked. Only the warning lied.
 
 **Fix:** the app now hashes the package body only, without its last 32 bytes. A match is verified with no warning. A mismatch still keeps the file, still says `WARNING:`, but now says what it means: checksum does not match Sony's listing, the file may be damaged, delete it and download again. The files people already downloaded are most likely fine - they installed, and the install was never the problem.
 

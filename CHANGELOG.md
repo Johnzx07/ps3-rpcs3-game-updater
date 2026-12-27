@@ -9,7 +9,7 @@
 
 ### Shipped EXE
 
-- `dist/ps3-rpcs3-game-updater.exe` — **39638096 bytes**, SHA-256 **`c085b00e7248be61148edb1583206833649e8a365efe57dc87b3ab744c8cd1eb`**. Previous build preserved as `ps3-rpcs3-game-updater-v2.0.4-backup-2026-12-27.exe`. `SHA256SUMS.txt` updated to match.
+- `dist/ps3-rpcs3-game-updater.exe` — **39,638,096 bytes**, SHA-256 **`c085b00e7248be61148edb1583206833649e8a365efe57dc87b3ab744c8cd1eb`**. Previous build preserved as `ps3-rpcs3-game-updater-v2.0.4-backup-2026-12-27.exe`. `SHA256SUMS.txt` updated to match.
 - Real-library relaunch: **47 games • 7 need updates**. Header shows `v2.0.5`.
 - Tests: **37 passed** (pytest); legacy `test_bugs.py` 13/13, `test_v203.py` 7/7.
 
