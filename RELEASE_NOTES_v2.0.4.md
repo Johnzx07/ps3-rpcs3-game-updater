@@ -39,10 +39,10 @@ Nothing scored an A until Bug 2. The only A this app had before was the v2.0.2 g
 
 **What was actually going on:** `download_pkg` only checked the byte count when Sony listed no SHA-1. With a SHA-1 on record, a short response fell through to the hash check and returned ok with a warning, renamed to the final name. A complete file with a stale Sony hash is fine - that is the warning case. A short file is not fine, but the code treated both the same.
 
-**Fix:** the byte count is checked first, for every download. A short response is deleted and fails the batch, never renamed. A complete file with a different hash is kept with a warning and handed off, because RPCS3 validates the signature itself. This is the most serious bug in this release - it was missing from the first draft of these notes.
+**Fix:** the byte count is checked first, for every download. A short response is deleted and fails the batch, never renamed. A complete file with a different hash is kept with a warning and handed off, because RPCS3 validates the signature itself. This is the most serious bug in this release.
 ## Bug 3 - the install offer fired before the batch was really done (B-)
 
-**What you saw:** you downloaded an update, the bar finished, and the "install in RPCS3 now?" prompt came up - but one file in the batch was missing, so RPCS3 got a folder with a hole in it. Or RPCS3 got the whole download folder, with old packages from earlier downloads in it, and installed those again. You had to drag the .pkg in yourself like in 2019 and never knew the feature existed for you.
+**What you saw:** you downloaded an update, the bar finished, and the "install in RPCS3 now?" prompt came up - but one file in the batch was missing, so RPCS3 got a folder with a hole in it. Or RPCS3 got the whole download folder, with old packages from earlier downloads in it, and installed those again.
 
 **What was actually going on:** the offer fired if any package completed, even if others failed. And the installer was handed the raw download folder, which RPCS3 expands recursively - every PKG in there, not just this batch. The DRM-free prompt problem was already fixed in v2.0.3, when `download_batch` started reporting the path actually written. This was a different hole: a partial batch, and a folder with too many files in it.
 
@@ -58,11 +58,11 @@ Nothing scored an A until Bug 2. The only A this app had before was the v2.0.2 g
 
 ## Bug 5 - RPCS3's own SFO files unread (B)
 
-**What you saw:** installed games with blank cards - no title, no version. The app could not say what was installed, so it could not say what was new.
+**What you saw:** the cards were not blank. They showed the title from `games.yml` - the folder's path name - and the version from the version-named subfolder, `01.11` or `01.10`. The SFO in the folder was ignored, so the card showed the folder's name, not the game's `TITLE`, and the version came from the folder name, not `APP_VER`.
 
-**What was actually going on:** `read_sfo_strings` only understood classic `SFB` files, with the entry table at offset 32. RPCS3's `dev_hdd0` files use the `\0PSF` header/index layout, so they returned `{}`. The serial was taken from `SERIAL` instead of `TITLE_ID`.
+**What was actually going on:** `read_sfo_strings` only understood classic `SFB` files, with the entry table at offset 32. RPCS3's `dev_hdd0` files use the `\0PSF` header/index layout, so they returned `{}`. The serial was taken from `SERIAL` instead of `TITLE_ID`. `build_library` only filled the title from the SFO when `games.yml` had none, and `_installed_version_from_folder` returned the version-named subfolder, not `APP_VER`.
 
-**Fix:** `_read_psf_strings` handles the `\0PSF` layout, `TITLE_ID` has priority, and the SFO title takes precedence over the path-derived `games.yml` name. That is what lets Bug 1 compare against the installed version at all.
+**Fix:** `_read_psf_strings` handles the `\0PSF` layout, `TITLE_ID` has priority, the SFO title takes precedence over the path-derived `games.yml` name, and the version falls back to `APP_VER` when there is no version-named subfolder. That is what lets Bug 1 compare against the installed version at all.
 ## Bug 6 - the header counted a filtered view and lagged the footer (C)
 
 **What you saw:** the top line said one number, the footer said another - or the top line stayed stale while the footer moved.
@@ -82,7 +82,6 @@ Nothing scored an A until Bug 2. The only A this app had before was the v2.0.2 g
 ## Numbers
 
 - Test suite: 30 checks, all green on the machine that ships this build. The new checks are offline - version-suffix cases, truncated downloads, and the handoff queue - so they pass on any PC without internet, and they fail loudly if these bugs ever come back.
-- The EXE was rebuilt with `sitecustomize` excluded from the `.spec`, so the delete-guard module no longer rides inside the build. The new EXE was opened once and loaded the library, and all tests were re-run green.
 ## Small print
 
 | | |
