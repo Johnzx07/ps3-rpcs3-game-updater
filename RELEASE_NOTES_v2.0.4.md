@@ -58,7 +58,7 @@ Nothing scored an A until Bug 2. The only A this app had before was the v2.0.2 g
 
 ## Bug 5 - RPCS3's own SFO files unread (B)
 
-**What you saw:** the cards were not blank. They showed the title from `games.yml` - the folder's path name - and the version from the version-named subfolder, `01.11` or `01.10`. The SFO in the folder was ignored, so the card showed the folder's name, not the game's `TITLE`, and the version came from the folder name, not `APP_VER`.
+**What you saw:** some cards showed the folder's name instead of the game's title, and the version came from the folder name (`01.11` or `01.10`) instead of from the game itself. The SFO file in the folder was ignored.
 
 **What was actually going on:** `read_sfo_strings` only understood classic `SFB` files, with the entry table at offset 32. RPCS3's `dev_hdd0` files use the `\0PSF` header/index layout, so they returned `{}`. The serial was taken from `SERIAL` instead of `TITLE_ID`. `build_library` only filled the title from the SFO when `games.yml` had none, and `_installed_version_from_folder` returned the version-named subfolder, not `APP_VER`.
 
