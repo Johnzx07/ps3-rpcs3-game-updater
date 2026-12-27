@@ -1,1 +1,1 @@
-e535860779750e674bfadf983a218ed8f97c4c5f4871ef3314c7052f9c126951  ps3-rpcs3-game-updater.exe
+079bab5f451f424282eda52b8850c84ef774faa223a912dbc8caa7b638d9346c  ps3-rpcs3-game-updater.exe

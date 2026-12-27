@@ -17,10 +17,9 @@
 
 ### Shipped EXE
 
-- `dist/ps3-rpcs3-game-updater.exe` — **39,638,535 bytes**, SHA-256 **`e535860779750e674bfadf983a218ed8f97c4c5f4871ef3314c7052f9c126951`** (02:32 build, identity-v2). Previous builds preserved as `ps3-rpcs3-game-updater-v2.0.4-pre-identity-v2-backup-2026-12-27.exe` (`e5358607…`, 39,637,282 bytes) and `ps3-rpcs3-game-updater-v2.0.4-pre-identity-fix-backup-2026-12-27.exe` (`a621ae90…`, 39,637,105 bytes). `SHA256SUMS.txt` updated to match.
-- Isolated acceptance (`isolated-rpcs3 test workspace`): BLUS30089 01.00 → 01.10 install-only, no boot; `tools/rpcs3_e2e.py verify` → **`ISOLATED_END_TO_END=PASS`**; real config restored.
-- Real-library relaunch (same `e5358607…` EXE, 02:07): `RPCS3 root`, **47 games • 8 need updates**; BLUS30089 **Up to date** (01.10) and BCUS98174 **Up to date** (01.11). `Update all available` not pressed.
-- Tests: **30 passed** (pytest); legacy `test_bugs.py` 13/13, `test_v203.py` 7/7. No commit/push/GitHub release yet — owner's separate decision.
+- `dist/ps3-rpcs3-game-updater.exe` — **39,636,864 bytes**, SHA-256 **`079bab5f451f424282eda52b8850c84ef774faa223a912dbc8caa7b638d9346c`** (identity-v2, `sitecustomize` excluded from the `.spec`). Previous builds preserved as `ps3-rpcs3-game-updater-v2.0.4-pre-identity-v2-backup-2026-12-27.exe` (`83604636…`, 39,637,282 bytes) and `ps3-rpcs3-game-updater-v2.0.4-pre-identity-fix-backup-2026-12-27.exe` (`a621ae90…`, 39,637,105 bytes). `SHA256SUMS.txt` updated to match.
+- Real-library relaunch (pre-identity-v2 build `83604636…`, 02:07): `RPCS3 root`, **47 games • 8 need updates**; BLUS30089 **Up to date** (01.10) and BCUS98174 **Up to date** (01.11). `Update all available` not pressed.
+- Tests: **30 passed** (pytest); legacy `test_bugs.py` 13/13, `test_v203.py` 7/7.
 
 
 ## [v2.0.3] - 2026-11-17 — bug fixes + community buttons

@@ -59,3 +59,4 @@ build/*.exe
 # Agent work artifacts (kept local, not published)
 .hermes/
 tools/
+docs/HANDOFF.md

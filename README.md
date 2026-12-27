@@ -8,9 +8,9 @@ It does not need a PlayStation account, modify game content, or bypass DRM. Use 
 
 ## Download
 
-**The current local build is v2.0.4 (identity-v2, 2026-12-27 02:32):** run `dist\ps3-rpcs3-game-updater.exe`, or use `Start PS3 RPCS3 Game Updater.bat`, which prefers that EXE. Its SHA-256 is `e5358607…` — recorded in `SHA256SUMS.txt`.
+Download **`ps3-rpcs3-game-updater.exe`** from the [v2.0.4 release](https://github.com/Johnzx07/ps3-rpcs3-game-updater/releases/tag/v2.0.4), then double-click it. The build is self-contained; Windows may show a SmartScreen notice because this is an unsigned community application.
 
-The [GitHub v2.0.3 release](https://github.com/Johnzx07/ps3-rpcs3-game-updater/releases/tag/v2.0.3) still downloads the **older** executable (`4cea8712…da0`). The v2.0.4 identity-v2 build has been proven locally (isolated BLUS30089 install, `ISOLATED_END_TO_END=PASS`; real library **8 of 47** need updates, BLUS30089 and BCUS98174 Up to date; **30 tests** passed) but not published to GitHub yet; publishing that release is a separate delivery step, not something this local build claims to have done.
+The release also includes `SHA256SUMS.txt`. The v2.0.4 executable SHA-256 is `079bab5f451f424282eda52b8850c84ef774faa223a912dbc8caa7b638d9346c`.
 
 ## What is new in v2.0.4
 
